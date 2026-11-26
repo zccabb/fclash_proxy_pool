@@ -1,0 +1,7 @@
+settings.json
+logs/
+run/
+dist/
+*.log
+*.exe
+*.zip

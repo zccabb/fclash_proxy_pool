@@ -1,0 +1,7 @@
+listeners:
+  - name: proxy-rotator-upstream
+    type: mixed
+    listen: 127.0.0.1
+    port: 17890
+    proxy: Proxy
+    users: []

@@ -1,0 +1,12 @@
+{
+  "controller": "http://127.0.0.1:9090",
+  "secret": "",
+  "upstreamProxy": "http://127.0.0.1:17890",
+  "listen": "0.0.0.0:18080",
+  "group": "Proxy",
+  "contains": "",
+  "singaporeListen": "0.0.0.0:18081",
+  "singaporeContains": "新加坡",
+  "fixedListen": "",
+  "fixedNode": ""
+}
