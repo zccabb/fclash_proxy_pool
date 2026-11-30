@@ -230,7 +230,7 @@ func main() {
 	fixedListen := flag.String("fixed-listen", "", "optional mixed proxy listen address for one exact node")
 	fixedNode := flag.String("fixed-node", "", "exact node name for -fixed-listen")
 	regionsFile := flag.String("regions", "", "JSON file of regional listener ports and node name regexes")
-	adminListen := flag.String("admin", "", "optional loopback management HTTP address for -serve")
+	adminListen := flag.String("admin", "", "management HTTP listen IP:port for -serve; login uses MIHOMO_SECRET")
 	sgRegex := flag.String("sg-regex", "", "optional Singapore node name regex; overrides -sg-contains")
 	flag.Parse()
 	if *adminListen != "" && !*serve {

@@ -5,13 +5,16 @@ function Open-ManagementPage([string]$address, [string]$directory) {
     $url = "http://$address/"
     try {
         $uri = [uri]$url
-        if (!$uri.IsLoopback -or $uri.UserInfo -or $uri.PathAndQuery -ne '/' -or $uri.Fragment) {
-            throw 'Expected a loopback management address.'
+        if ($uri.HostNameType -notin @('IPv4','IPv6') -or $uri.UserInfo -or $uri.PathAndQuery -ne '/' -or $uri.Fragment) {
+            throw 'Expected a management IP address and port.'
         }
+        if ($uri.DnsSafeHost -eq '0.0.0.0') { $uri = [uri]("http://127.0.0.1:{0}/" -f $uri.Port) }
+        if ($uri.DnsSafeHost -eq '::') { $uri = [uri]("http://[::1]:{0}/" -f $uri.Port) }
+        $url = $uri.AbsoluteUri
         $shortcut = Join-Path $directory 'open-admin.url'
         Set-Content -LiteralPath $shortcut -Encoding ASCII -Value @('[InternetShortcut]', "URL=$($uri.AbsoluteUri)")
         for ($attempt = 0; $attempt -lt 10; $attempt++) {
-            $probe = [Net.HttpWebRequest]::Create([uri]::new($uri, 'api/state'))
+            $probe = [Net.HttpWebRequest]::Create($uri)
             $probe.Proxy = $null
             $probe.Timeout = 500
             $probe.AllowAutoRedirect = $false
@@ -135,7 +138,7 @@ try {
     $message = '{0} START pid={1} admin={2}' -f (Get-Date -Format o), $serviceProcess.Id, $adminAddress
     Add-Content -LiteralPath $launcherLog -Value $message -Encoding UTF8
     Write-Host "Started proxy service (PID $($serviceProcess.Id))."
-    Write-Host "Management: http://$adminAddress"
+    Write-Host "Management listener: $adminAddress"
     Write-Host "Log: $serviceLog"
     if ($OpenBrowser) { Open-ManagementPage $adminAddress $projectDir }
 } catch {

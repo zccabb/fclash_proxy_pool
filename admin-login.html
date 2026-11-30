@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录 · FlClash 代理管理</title>
+  <style>
+    *{box-sizing:border-box}body{margin:0;color:#182e36;background:#f0f5f3;font:16px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
+    header{background:#163832;color:white;padding:18px 5vw;font-weight:650}
+    main{max-width:420px;margin:12vh auto;padding:0 16px}form{padding:26px;background:white;border:1px solid #d4e0df;border-radius:12px}
+    h1{font-size:25px;margin:0 0 20px}label{display:block;font-weight:600}input,button{font:inherit;width:100%;border-radius:6px;padding:9px 12px}
+    input{border:1px solid #9aafa8;margin-top:5px}small{color:#536a70}button{border:0;background:#00685a;color:white;font-weight:600;margin-top:16px;cursor:pointer}
+    #error{color:#963d31;margin:10px 0 0}#error:empty{display:none}
+  </style>
+</head>
+<body>
+<header>FlClash Proxy Pool</header>
+<main><form id="login"><h1>登录代理管理面板</h1>
+  <label for="password">管理密码</label><input type="password" id="password" autocomplete="current-password" required autofocus>
+  <small>使用服务器 settings.json 中的 secret。</small>
+  <p id="error" role="alert"></p><button id="submit">登录</button>
+</form></main>
+<script>
+const password = document.getElementById('password');
+const button = document.getElementById('submit');
+const error = document.getElementById('error');
+document.getElementById('login').onsubmit = async event => {
+  event.preventDefault();
+  button.disabled = true;
+  error.textContent = '';
+  try {
+    const response = await fetch('/api/login', {method:'POST', headers:{'X-Proxy-Admin':'1'}, body:password.value});
+    if (!response.ok) throw Error((await response.text()).trim());
+    password.value = '';
+    location.replace('/');
+  } catch (e) {
+    error.textContent = e.message;
+    password.select();
+  } finally {
+    button.disabled = false;
+  }
+};
+</script>
+</body>
+</html>

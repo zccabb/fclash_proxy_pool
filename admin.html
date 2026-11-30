@@ -10,7 +10,7 @@ main{max-width:1120px;margin:48px auto;padding:0 24px}h1{font-size:32px;letter-s
 dialog{color:var(--ink);width:min(600px,95vw);max-height:90vh;overflow:auto;border:1px solid var(--line);border-radius:12px;padding:24px}dialog::backdrop{background:#102a2866}form{display:grid;gap:12px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}label.field{display:grid;gap:4px;font-weight:600}.field input,.field select,#search{width:100%;padding:8px 10px;border:1px solid #adbfba;border-radius:6px;color:var(--ink);background:#fff}fieldset{border:1px solid var(--line);border-radius:7px;min-width:0}legend{font-weight:600}#choices{max-height:180px;overflow:auto;margin-top:6px}#choices label{display:flex;gap:8px;align-items:center;padding:5px}#choices label:hover{background:#eef6f3}#choices small{margin-left:auto}input[type=checkbox],input[type=radio]{accent-color:var(--brand)}[hidden]{display:none!important}#editError{color:#963d31;margin:0}#summary{font-size:14px}dialog footer{border-top:1px solid var(--line);padding:14px 0 0}.empty{text-align:center;color:var(--muted)}
 @media(max-width:650px){main{margin:25px auto;padding:0 12px}.grid{grid-template-columns:1fr}th,td{padding:9px}header{padding:14px}.bar{align-items:flex-start}}
 </style></head><body>
-<header><strong>FlClash Proxy Pool</strong><span>本机管理</span></header>
+<header><strong>FlClash Proxy Pool</strong><span>管理面板</span><button id="logout" style="margin-left:auto">退出登录</button></header>
 <main><section class="bar"><div><h1>代理端口</h1><p class="hint">为每个混合代理入口指定选点策略。</p></div><div class="actions"><button id="refresh">刷新节点</button><button id="add">新增端口</button></div></section>
 <div id="panel"><div class="scroll"><table><thead><tr><th>端口</th><th>名称</th><th>选点策略</th><th>运行状态</th><th>启用</th><th>配置</th></tr></thead><tbody id="rows"></tbody></table></div><footer><span id="summary" aria-live="polite">正在读取配置…</span><div class="actions"><button id="reset">撤销修改</button><button class="primary" id="apply" disabled>应用并重启代理</button></div></footer></div>
 <p>应用后会断开现有代理连接。管理页保持在线。</p><p class="statusline" id="message" role="status"></p><p class="statusline hint" id="nodeMessage" role="status"></p>
@@ -31,7 +31,8 @@ let saved=[],rules=[],running={},failures={},groups={},nodes={},revision='',edit
 const copy=v=>JSON.parse(JSON.stringify(v));
 const dirty=()=>JSON.stringify(saved)!==JSON.stringify(rules);
 function message(t,error=false){el('message').textContent=t;el('message').className=error?'err':'up'}
-async function api(path,opts){const res=await fetch(path,opts);if(!res.ok)throw Error((await res.text()).trim()||res.statusText);return res.status===204?null:res.json()}
+async function api(path,opts){const res=await fetch(path,opts);if(res.status===401){window.onbeforeunload=null;location.replace('/');throw Error('请重新登录')}if(!res.ok)throw Error((await res.text()).trim()||res.statusText);return res.status===204?null:res.json()}
+el('logout').onclick=async()=>{if(dirty()&&!confirm('退出将放弃待应用的修改，继续吗？'))return;try{await api('/api/logout',{method:'POST',headers:{'X-Proxy-Admin':'1'}});window.onbeforeunload=null;location.replace('/')}catch(e){message(e.message,true)}};
 function draw(){
  const body=el('rows');body.replaceChildren();
  for(const [i,r] of rules.entries()){

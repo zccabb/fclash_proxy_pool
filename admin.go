@@ -18,12 +18,23 @@ import (
 //go:embed admin.html
 var adminPage []byte
 
+//go:embed admin-login.html
+var loginPage []byte
+
 func serveAdmin(ctx context.Context, a *api, address string, primary listenerConfig, optional []listenerConfig) error {
 	host, _, err := net.SplitHostPort(address)
-	if err != nil || !net.ParseIP(host).IsLoopback() {
-		return errors.New("-admin must use a loopback IP, for example 127.0.0.1:18100")
+	ip := net.ParseIP(host)
+	if err != nil || ip == nil {
+		return errors.New("-admin requires an IP and port, for example 0.0.0.0:18100")
 	}
-	ln, err := net.Listen("tcp", address)
+	if strings.TrimSpace(a.token) == "" {
+		return errors.New("management login requires a non-empty settings.json secret (MIHOMO_SECRET)")
+	}
+	network := "tcp6"
+	if ip.To4() != nil {
+		network = "tcp4"
+	}
+	ln, err := net.Listen(network, address)
 	if err != nil {
 		return fmt.Errorf("management port: %w", err)
 	}
@@ -76,7 +87,12 @@ type nodeInfo struct {
 }
 
 func (m *manager) handler(addr string) http.Handler {
+	sessions := &adminSessions{expires: make(map[string]time.Time)}
 	mux := http.NewServeMux()
+	mux.HandleFunc("/api/login", func(w http.ResponseWriter, r *http.Request) {
+		sessions.login(w, r, m.api.token)
+	})
+	mux.HandleFunc("/api/logout", sessions.logout)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			http.NotFound(w, r)
@@ -150,7 +166,13 @@ func (m *manager) handler(addr string) http.Handler {
 	})
 	_, port, _ := net.SplitHostPort(addr)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != addr && r.Host != net.JoinHostPort("localhost", port) {
+		// On a wildcard listener the accepted socket has the actual destination IP.
+		local, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
+		host, requestPort, err := net.SplitHostPort(r.Host)
+		if err != nil && port == "80" {
+			host, requestPort = strings.TrimSuffix(strings.TrimPrefix(r.Host, "["), "]"), "80"
+		}
+		if !ok || requestPort != port || !(local.IP.Equal(net.ParseIP(host)) || (host == "localhost" && local.IP.IsLoopback())) {
 			http.Error(w, "invalid host", 403)
 			return
 		}
@@ -161,15 +183,25 @@ func (m *manager) handler(addr string) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		}
-		if r.Method != http.MethodGet {
-			if r.URL.Path != "/api/apply" || r.Method != http.MethodPost {
-				http.Error(w, "method not allowed", 405)
-				return
-			}
+		writeRoute := r.URL.Path == "/api/apply" || r.URL.Path == "/api/login" || r.URL.Path == "/api/logout"
+		if (writeRoute && r.Method != http.MethodPost) || (!writeRoute && r.Method != http.MethodGet) {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if writeRoute {
 			if r.Header.Get("Origin") != "http://"+r.Host || r.Header.Get("X-Proxy-Admin") != "1" {
 				http.Error(w, "invalid origin", 403)
 				return
 			}
+		}
+		if r.URL.Path != "/api/login" && !sessions.valid(r) {
+			if r.URL.Path == "/" && r.Method == http.MethodGet {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Write(loginPage)
+			} else {
+				http.Error(w, "请先登录管理面板", http.StatusUnauthorized)
+			}
+			return
 		}
 		mux.ServeHTTP(w, r)
 	})
