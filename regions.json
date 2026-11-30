@@ -1,0 +1,7 @@
+[
+  { "port": 18082, "pattern": "(?i)美国|美國|🇺🇸|洛杉矶|洛杉磯|西雅图|西雅圖|纽约|紐約|(^|[^a-z])(usa?|united[ -]*states)([^a-z]|$)" },
+  { "port": 18083, "pattern": "(?i)菲律宾|菲律賓|马尼拉|馬尼拉|🇵🇭|(^|[^a-z])(ph|phl|philippines|manila)([^a-z]|$)" },
+  { "port": 18084, "pattern": "(?i)日本|东京|東京|大阪|🇯🇵|(^|[^a-z])(jp|jpn|japan|tokyo|osaka)([^a-z]|$)" },
+  { "port": 18085, "pattern": "(?i)英国|英國|法国|法國|德国|德國|伦敦|倫敦|巴黎|法兰克福|法蘭克福|🇬🇧|🇫🇷|🇩🇪|(^|[^a-z])(uk|gb|gbr|fr|fra|de|deu|united[ -]*kingdom|britain|england|france|germany|london|paris|frankfurt)([^a-z]|$)" },
+  { "port": 18086, "pattern": "(?i)香港|🇭🇰|(^|[^a-z])(hk|hkg|hong[ -]*kong)([^a-z]|$)" }
+]

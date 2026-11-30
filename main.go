@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -104,6 +105,10 @@ func responseError(resp *http.Response) error {
 
 // candidates preserves the group's order and only includes live concrete nodes.
 func candidates(all map[string]proxy, group, contains string) ([]string, error) {
+	return matchingCandidates(all, group, contains, nil)
+}
+
+func matchingCandidates(all map[string]proxy, group, contains string, pattern *regexp.Regexp) ([]string, error) {
 	g, ok := all[group]
 	if !ok {
 		return nil, fmt.Errorf("group %q not found; use -list to inspect names", group)
@@ -114,18 +119,32 @@ func candidates(all map[string]proxy, group, contains string) ([]string, error) 
 	var result []string
 	for _, name := range g.All {
 		p, ok := all[name]
-		if !ok || !p.Alive || len(p.All) != 0 || isBuiltInOutbound(name) || isBuiltInOutbound(p.Type) {
+		if !ok || !p.Alive || !isConcreteNode(name, p) {
 			continue
 		}
 		if contains != "" && !strings.Contains(strings.ToLower(name), strings.ToLower(contains)) {
 			continue
 		}
+		if pattern != nil && !pattern.MatchString(name) {
+			continue
+		}
 		result = append(result, name)
 	}
 	if len(result) == 0 {
+		if pattern != nil {
+			return nil, fmt.Errorf("group %q has no live concrete nodes matching regex %q", group, pattern)
+		}
 		return nil, fmt.Errorf("group %q has no live concrete nodes matching %q", group, contains)
 	}
 	return result, nil
+}
+
+func isConcreteNode(name string, p proxy) bool {
+	switch strings.ToLower(p.Type) {
+	case "selector", "urltest", "fallback", "loadbalance", "relay":
+		return false
+	}
+	return len(p.All) == 0 && !isBuiltInOutbound(name) && !isBuiltInOutbound(p.Type)
 }
 
 func isBuiltInOutbound(value string) bool {
@@ -210,7 +229,18 @@ func main() {
 	sgContains := flag.String("sg-contains", "新加坡", "Singapore node name filter")
 	fixedListen := flag.String("fixed-listen", "", "optional mixed proxy listen address for one exact node")
 	fixedNode := flag.String("fixed-node", "", "exact node name for -fixed-listen")
+	regionsFile := flag.String("regions", "", "JSON file of regional listener ports and node name regexes")
+	adminListen := flag.String("admin", "", "optional loopback management HTTP address for -serve")
+	sgRegex := flag.String("sg-regex", "", "optional Singapore node name regex; overrides -sg-contains")
 	flag.Parse()
+	if *adminListen != "" && !*serve {
+		fmt.Fprintln(os.Stderr, "-admin requires -serve")
+		os.Exit(2)
+	}
+	if (*regionsFile != "" && !*serve) || (*sgRegex != "" && *sgListen == "") {
+		fmt.Fprintln(os.Stderr, "-regions requires -serve; -sg-regex requires -sg-listen")
+		os.Exit(2)
+	}
 	if (*fixedListen == "") != (*fixedNode == "") || (*fixedListen != "" && (!*serve || *fixedListen == *listen || *fixedListen == *sgListen)) {
 		fmt.Fprintln(os.Stderr, "fixed node service requires -serve, a distinct -fixed-listen and -fixed-node together")
 		os.Exit(2)
@@ -237,7 +267,7 @@ func main() {
 	if *sgProxy == "" {
 		*sgProxy = *proxyURL
 	}
-	if *sgListen != "" && (*sgListen == *listen || (*sgGroup != *group && *sgProxy == *proxyURL) || strings.TrimSpace(*sgContains) == "") {
+	if *sgListen != "" && (*sgListen == *listen || (*sgGroup != *group && *sgProxy == *proxyURL) || (strings.TrimSpace(*sgContains) == "" && *sgRegex == "")) {
 		fmt.Fprintln(os.Stderr, "use distinct listen addresses, a non-empty Singapore filter, and a dedicated upstream when using a separate group")
 		os.Exit(2)
 	}
@@ -252,12 +282,33 @@ func main() {
 		primary := listenerConfig{group: *group, contains: *contains, upstream: *proxyURL, listen: *listen}
 		var optional []listenerConfig
 		if *sgListen != "" {
-			optional = append(optional, listenerConfig{group: *sgGroup, contains: *sgContains, upstream: *sgProxy, listen: *sgListen, preferFirst: true})
+			expr := *sgRegex
+			if expr == "" {
+				expr = "(?i)" + regexp.QuoteMeta(*sgContains)
+			}
+			pattern, compileErr := regexp.Compile(expr)
+			if compileErr != nil {
+				fmt.Fprintln(os.Stderr, "-sg-regex:", compileErr)
+				os.Exit(2)
+			}
+			optional = append(optional, listenerConfig{group: *sgGroup, pattern: pattern, upstream: *sgProxy, listen: *sgListen, preferFirst: true})
 		}
 		if *fixedListen != "" {
 			optional = append(optional, listenerConfig{group: *group, upstream: *proxyURL, listen: *fixedListen, fixedNode: *fixedNode})
 		}
-		err = serveListeners(ctx, a, primary, optional...)
+		if *regionsFile != "" {
+			regions, readErr := readRegions(*regionsFile, primary, optional)
+			if readErr != nil {
+				fmt.Fprintln(os.Stderr, readErr)
+				os.Exit(2)
+			}
+			optional = append(optional, regions...)
+		}
+		if *adminListen != "" {
+			err = serveAdmin(ctx, a, *adminListen, primary, optional)
+		} else {
+			err = serveListeners(ctx, a, primary, optional...)
+		}
 	} else if *requestURL != "" {
 		err = requestSeries(ctx, a, *group, *contains, *proxyURL, *requestURL, *count, *apply)
 	} else if *showList {

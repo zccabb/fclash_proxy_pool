@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FlClash 代理管理</title>
+<style>
+:root{color-scheme:light;--ink:#182e36;--muted:#536a70;--line:#d4e0df;--brand:#00685a;--paper:#fff}
+*{box-sizing:border-box}body{margin:0;font:15px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;color:var(--ink);background:#f0f5f3}
+header{background:#163832;color:#fff;padding:18px max(5vw,20px);display:flex;align-items:center;gap:14px}header strong{font-size:18px}header span{border-left:1px solid #72908a;padding-left:14px;color:#c8ded7}
+main{max-width:1120px;margin:48px auto;padding:0 24px}h1{font-size:32px;letter-spacing:-1px;margin:0}h2{margin:0;font-size:22px}.bar,.actions,footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.actions{justify-content:flex-start;gap:8px}button,input,select{font:inherit}button{cursor:pointer;border:1px solid #afc4be;border-radius:7px;background:white;color:var(--ink);padding:8px 15px;font-weight:600}button:hover{background:#edf5f1}button.primary{background:var(--brand);color:#fff;border-color:var(--brand)}button:disabled{opacity:.52;cursor:default}button.link{padding:4px 9px;border:0;background:transparent;color:var(--brand)}.danger{color:#973d32}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #52b6a2;outline-offset:2px}
+#panel{margin:22px 0;background:white;border:1px solid var(--line);border-radius:12px;overflow:hidden}.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;text-align:left}th{font-size:13px;color:var(--muted);background:#f6f9f7}th,td{padding:12px 15px;border-bottom:1px solid var(--line)}td:first-child{font:600 15px Consolas,monospace}.status{white-space:nowrap;color:var(--muted)}.up{color:var(--brand)}.err{color:#963d31}.hint,small{color:var(--muted)}.hint{margin:6px 0}footer{padding:16px 18px}#message,#nodeMessage{white-space:pre-wrap}.statusline:empty{display:none}
+dialog{color:var(--ink);width:min(600px,95vw);max-height:90vh;overflow:auto;border:1px solid var(--line);border-radius:12px;padding:24px}dialog::backdrop{background:#102a2866}form{display:grid;gap:12px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}label.field{display:grid;gap:4px;font-weight:600}.field input,.field select,#search{width:100%;padding:8px 10px;border:1px solid #adbfba;border-radius:6px;color:var(--ink);background:#fff}fieldset{border:1px solid var(--line);border-radius:7px;min-width:0}legend{font-weight:600}#choices{max-height:180px;overflow:auto;margin-top:6px}#choices label{display:flex;gap:8px;align-items:center;padding:5px}#choices label:hover{background:#eef6f3}#choices small{margin-left:auto}input[type=checkbox],input[type=radio]{accent-color:var(--brand)}[hidden]{display:none!important}#editError{color:#963d31;margin:0}#summary{font-size:14px}dialog footer{border-top:1px solid var(--line);padding:14px 0 0}.empty{text-align:center;color:var(--muted)}
+@media(max-width:650px){main{margin:25px auto;padding:0 12px}.grid{grid-template-columns:1fr}th,td{padding:9px}header{padding:14px}.bar{align-items:flex-start}}
+</style></head><body>
+<header><strong>FlClash Proxy Pool</strong><span>本机管理</span></header>
+<main><section class="bar"><div><h1>代理端口</h1><p class="hint">为每个混合代理入口指定选点策略。</p></div><div class="actions"><button id="refresh">刷新节点</button><button id="add">新增端口</button></div></section>
+<div id="panel"><div class="scroll"><table><thead><tr><th>端口</th><th>名称</th><th>选点策略</th><th>运行状态</th><th>启用</th><th>配置</th></tr></thead><tbody id="rows"></tbody></table></div><footer><span id="summary" aria-live="polite">正在读取配置…</span><div class="actions"><button id="reset">撤销修改</button><button class="primary" id="apply" disabled>应用并重启代理</button></div></footer></div>
+<p>应用后会断开现有代理连接。管理页保持在线。</p><p class="statusline" id="message" role="status"></p><p class="statusline hint" id="nodeMessage" role="status"></p>
+</main>
+<dialog id="editor"><form id="form"><h2 id="editorTitle"></h2>
+<div class="grid"><label class="field">端口<input id="port" type="number" min="1" max="65535" required></label><label class="field">名称<input id="name" maxlength="100" placeholder="例如：香港办公"></label></div>
+<div class="grid"><label class="field">选点策略<select id="mode"><option value="first">第一个健康节点</option><option value="fixed">固定节点</option><option value="rotate">轮转健康节点</option></select></label>
+<label class="field">上游选择组<select id="binding"></select></label></div>
+<label class="field" id="patternField">节点名正则<input id="pattern" placeholder="选填，例如 (?i)香港|Hong Kong"></label>
+<fieldset><legend id="pickTitle">可用节点范围</legend><small id="pickHint"></small><input type="search" id="search" placeholder="搜索节点名称" aria-label="搜索节点名称"><div id="choices"></div><small id="picked"></small></fieldset>
+<p id="editError" role="alert"></p><footer><button class="danger link" id="del" type="button">移除端口</button><div class="actions"><button id="cancel" type="button">取消</button><button class="primary" type="submit">保存到待应用配置</button></div></footer>
+</form></dialog>
+<script>
+'use strict';
+const el=id=>document.getElementById(id);
+const modeNames={first:'健康优先',fixed:'固定节点',rotate:'轮转'};
+let saved=[],rules=[],running={},failures={},groups={},nodes={},revision='',edit=-1,chosen=new Set(),busy=false;
+const copy=v=>JSON.parse(JSON.stringify(v));
+const dirty=()=>JSON.stringify(saved)!==JSON.stringify(rules);
+function message(t,error=false){el('message').textContent=t;el('message').className=error?'err':'up'}
+async function api(path,opts){const res=await fetch(path,opts);if(!res.ok)throw Error((await res.text()).trim()||res.statusText);return res.status===204?null:res.json()}
+function draw(){
+ const body=el('rows');body.replaceChildren();
+ for(const [i,r] of rules.entries()){
+  const tr=body.insertRow();const cell=t=>{const td=tr.insertCell();td.textContent=t;return td};
+  cell(r.port);cell(r.name||'—');const desc=cell(modeNames[r.mode]);if(r.mode==='fixed'){desc.append(document.createElement('br'));const s=document.createElement('small');s.textContent=r.nodes?.[0]||'';desc.append(s)}
+  const status=cell(running[r.port]?'● 监听中':failures[r.port]?'监听失败':'未监听');status.className='status '+(running[r.port]?'up':failures[r.port]?'err':'');status.title=failures[r.port]||'';
+  const toggle=document.createElement('input');toggle.type='checkbox';toggle.checked=r.enabled;toggle.disabled=busy;toggle.setAttribute('aria-label','启用 '+r.port);toggle.onchange=()=>{r.enabled=toggle.checked;draw()};cell('').append(toggle);
+  const b=document.createElement('button');b.className='link';b.textContent='编辑';b.disabled=busy;b.onclick=()=>openEditor(i);cell('').append(b)
+ }
+ if(!rules.length){const td=body.insertRow().insertCell();td.colSpan=6;td.className='empty';td.textContent='尚无端口规则'}
+ el('summary').textContent=dirty()?'有待应用的修改':Object.keys(running).length+' 个端口监听中';
+ el('reset').disabled=!dirty()||busy;el('add').disabled=busy||!revision;el('apply').disabled=busy||!revision;
+}
+async function state(){const s=await api('/api/state');saved=s.rules||[];rules=copy(saved);groups=s.groups;running=s.running;failures=s.errors;revision=s.revision;draw();if(s.notice)message(s.notice+' '+Object.values(failures).join(' '),true)}
+async function loadNodes(){try{nodes=await api('/api/nodes');el('nodeMessage').textContent='节点已刷新 · '+new Date().toLocaleTimeString();if(el('editor').open)choices()}catch(e){el('nodeMessage').textContent=e.message}}
+function choices(){
+ el('patternField').hidden=el('mode').value==='fixed';
+ const fixed=el('mode').value==='fixed', box=el('choices');box.replaceChildren();
+ el('pickHint').textContent=fixed?'选择一个完整节点名。':'留空表示全部节点。勾选后只使用所选节点，顺序沿用订阅。';
+ const list=nodes[el('binding').value]||[],entries=new Map(list.map(n=>[n.Name,n.Alive?'健康':'离线']));
+ for(const n of chosen)if(!entries.has(n))entries.set(n,'未在列表中');
+ for(const [n,status] of entries){if(!n.toLocaleLowerCase().includes(el('search').value.toLocaleLowerCase()))continue;
+  const label=document.createElement('label'),input=document.createElement('input'),mark=document.createElement('small');
+  input.type=fixed?'radio':'checkbox';input.name='pick';input.checked=chosen.has(n);
+  input.onchange=()=>{if(fixed)chosen.clear();if(input.checked)chosen.add(n);else chosen.delete(n);el('picked').textContent='已选 '+chosen.size+' 个'};
+  mark.textContent=status;label.append(input,document.createTextNode(n),mark);box.append(label)
+ }
+ if(!box.childElementCount)box.textContent='没有匹配的节点';el('picked').textContent='已选 '+chosen.size+' 个'
+}
+function openEditor(i){
+ edit=i; let port=18087;while(rules.some(x=>x.port===port))port++;
+ const r=i<0?{port,name:'',mode:'first',binding:'main',nodes:[],pattern:''}:rules[i];
+ el('editorTitle').textContent=i<0?'新增端口':'编辑端口 '+r.port;
+ el('port').value=r.port;el('name').value=r.name;el('mode').value=r.mode;el('pattern').value=r.pattern||'';el('binding').replaceChildren();
+ for(const [id,g] of Object.entries(groups)){el('binding').add(new Option(id==='main'?g:g+' · '+id,id))}
+ el('binding').value=r.binding;chosen=new Set(r.nodes||[]);el('search').value='';el('editError').textContent='';el('del').hidden=i<0;choices();el('editor').showModal()
+}
+el('mode').onchange=()=>{if(el('mode').value==='fixed'&&chosen.size>1)chosen.clear();choices()};
+el('binding').onchange=()=>{chosen.clear();choices()};el('search').oninput=choices;el('cancel').onclick=()=>el('editor').close();
+el('add').onclick=()=>openEditor(-1);el('refresh').onclick=loadNodes;
+el('del').onclick=()=>{rules.splice(edit,1);el('editor').close();draw()};
+el('form').onsubmit=e=>{e.preventDefault();const port=Number(el('port').value),mode=el('mode').value;
+ const err=rules.some((x,i)=>i!==edit&&x.port===port)?'端口已存在':mode==='fixed'&&chosen.size!==1?'请选择一个固定节点':mode==='rotate'&&chosen.size===1?'轮转需要至少两个节点，或留空使用全部':'';
+ if(err){el('editError').textContent=err;return}
+ const r={port,enabled:edit<0||rules[edit].enabled,name:el('name').value.trim(),mode,binding:el('binding').value,pattern:mode==='fixed'?'':el('pattern').value,nodes:[...chosen]};
+ if(edit<0)rules.push(r);else rules[edit]=r;el('editor').close();draw()
+};
+el('reset').onclick=()=>{rules=copy(saved);message('');draw()};
+el('apply').onclick=async()=>{busy=true;draw();message('正在应用配置…');try{await api('/api/apply',{method:'POST',headers:{'Content-Type':'application/json','X-Proxy-Admin':'1'},body:JSON.stringify({revision,rules})});await state();message('配置已保存，代理入口已重新启动。')}catch(e){message(e.message,true);
+ try{const s=await api('/api/state');running=s.running;failures=s.errors}catch{} }finally{busy=false;draw()}};
+window.onbeforeunload=e=>{if(dirty()){e.preventDefault();e.returnValue=''}};
+state().catch(e=>message(e.message,true));loadNodes();
+</script></body></html>

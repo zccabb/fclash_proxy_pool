@@ -1,4 +1,6 @@
 settings.json
+ports.json
+open-admin.url
 logs/
 run/
 dist/

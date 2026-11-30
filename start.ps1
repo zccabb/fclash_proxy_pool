@@ -1,4 +1,35 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param([switch]$OpenBrowser)
+$ErrorActionPreference = 'Stop'
+
+function Open-ManagementPage([string]$address, [string]$directory) {
+    $url = "http://$address/"
+    try {
+        $uri = [uri]$url
+        if (!$uri.IsLoopback -or $uri.UserInfo -or $uri.PathAndQuery -ne '/' -or $uri.Fragment) {
+            throw 'Expected a loopback management address.'
+        }
+        $shortcut = Join-Path $directory 'open-admin.url'
+        Set-Content -LiteralPath $shortcut -Encoding ASCII -Value @('[InternetShortcut]', "URL=$($uri.AbsoluteUri)")
+        for ($attempt = 0; $attempt -lt 10; $attempt++) {
+            $probe = [Net.HttpWebRequest]::Create([uri]::new($uri, 'api/state'))
+            $probe.Proxy = $null
+            $probe.Timeout = 500
+            $probe.AllowAutoRedirect = $false
+            try {
+                $response = $probe.GetResponse()
+                $response.Close()
+                break
+            } catch [Net.WebException] {
+                if ($_.Exception.Response) { $_.Exception.Response.Close() }
+                if ($attempt -eq 9) { throw 'Management page did not respond yet.' }
+                Start-Sleep -Milliseconds 200
+            }
+        }
+        Start-Process -FilePath $uri.AbsoluteUri
+    } catch {
+        Write-Warning "$($_.Exception.Message) Open the management page manually: $url"
+    }
+}
 
 try {
     $projectDir = [IO.Path]::GetFullPath((Split-Path -Parent $MyInvocation.MyCommand.Path))
@@ -13,6 +44,8 @@ try {
 
     if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) { throw "Executable missing: $exePath" }
     if (-not (Test-Path -LiteralPath $settingsPath -PathType Leaf)) { throw "Settings missing: $settingsPath" }
+    $settings = Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $adminAddress = if ($settings.adminListen) { [string]$settings.adminListen } else { '127.0.0.1:18100' }
     New-Item -ItemType Directory -Path $logsDir, $runDir -Force | Out-Null
 
     if (Test-Path -LiteralPath $pidPath -PathType Leaf) {
@@ -24,6 +57,11 @@ try {
                 $existingPath = $existing.Path
                 if ($existingPath -and [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetFullPath($existingPath), $exePath)) {
                     Write-Host "Already running (PID $savedProcessId)."
+                    if ($OpenBrowser) {
+                        $lastStart = Get-Content -LiteralPath $launcherLog -Tail 1 -ErrorAction SilentlyContinue
+                        if ($lastStart -match " START pid=$savedProcessId admin=(\S+)$") { $adminAddress = $Matches[1] }
+                        Open-ManagementPage $adminAddress $projectDir
+                    }
                     exit 0
                 }
                 throw "PID file points to another process ($savedProcessId); refusing to start."
@@ -32,7 +70,6 @@ try {
         Remove-Item -LiteralPath $pidPath -Force
     }
 
-    $settings = Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
     foreach ($name in @('controller', 'secret', 'upstreamProxy', 'listen', 'group')) {
         if ([string]::IsNullOrWhiteSpace([string]$settings.$name)) { throw "settings.json: $name is required" }
     }
@@ -41,8 +78,12 @@ try {
         $escaped = $value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1'
         return '"' + $escaped + '"'
     }
+    $regionsFile = Join-Path $projectDir 'regions.json'
+    if (-not (Test-Path -LiteralPath $regionsFile)) { $regionsFile = Join-Path $projectDir 'regions.default.json' }
     $serviceArguments = @(
         '-serve',
+        '-admin', (Quote-Argument $adminAddress),
+        '-regions', (Quote-Argument $regionsFile),
         '-api', (Quote-Argument ([string]$settings.controller)),
         '-proxy', (Quote-Argument ([string]$settings.upstreamProxy)),
         '-listen', (Quote-Argument ([string]$settings.listen)),
@@ -52,8 +93,12 @@ try {
         $serviceArguments += @('-contains', (Quote-Argument ([string]$settings.contains)))
     }
     if (-not [string]::IsNullOrWhiteSpace([string]$settings.singaporeListen)) {
-        if ([string]::IsNullOrWhiteSpace([string]$settings.singaporeContains)) { throw 'singaporeContains is required' }
-        $serviceArguments += @('-sg-listen', (Quote-Argument ([string]$settings.singaporeListen)), '-sg-contains', (Quote-Argument ([string]$settings.singaporeContains)))
+        $serviceArguments += @('-sg-listen', (Quote-Argument ([string]$settings.singaporeListen)))
+        if ($settings.singaporeRegex) {
+            $serviceArguments += @('-sg-regex', (Quote-Argument ([string]$settings.singaporeRegex)))
+        } elseif ($settings.singaporeContains) {
+            $serviceArguments += @('-sg-contains', (Quote-Argument ([string]$settings.singaporeContains)))
+        } else { throw 'singaporeContains or singaporeRegex is required' }
         if ($settings.singaporeGroup) { $serviceArguments += @('-sg-group', (Quote-Argument ([string]$settings.singaporeGroup))) }
         if ($settings.singaporeUpstreamProxy) { $serviceArguments += @('-sg-proxy', (Quote-Argument ([string]$settings.singaporeUpstreamProxy))) }
     }
@@ -87,21 +132,12 @@ try {
         throw "Service exited immediately (code $($serviceProcess.ExitCode)): $details"
     }
     Set-Content -LiteralPath $pidPath -Value $serviceProcess.Id -NoNewline -Encoding ASCII
-    $singaporeReady = $false
-    if ($settings.singaporeListen) {
-        $marker = 'preferFirst=true'
-        $singaporeReady = [bool](Select-String -LiteralPath $serviceLog -Pattern $marker -SimpleMatch -Quiet -ErrorAction SilentlyContinue)
-    }
-    $message = '{0} START pid={1} listen={2} singaporeListen={3} singaporeReady={4}' -f (Get-Date -Format o), $serviceProcess.Id, $settings.listen, $settings.singaporeListen, $singaporeReady
+    $message = '{0} START pid={1} admin={2}' -f (Get-Date -Format o), $serviceProcess.Id, $adminAddress
     Add-Content -LiteralPath $launcherLog -Value $message -Encoding UTF8
     Write-Host "Started proxy service (PID $($serviceProcess.Id))."
-    Write-Host "Listen: $($settings.listen)"
-    if ($settings.singaporeListen -and $singaporeReady) {
-        Write-Host "Singapore: $($settings.singaporeListen)"
-    } elseif ($settings.singaporeListen) {
-        Write-Warning "Singapore port $($settings.singaporeListen) is unavailable. Check the startup error in logs/service.log."
-    }
+    Write-Host "Management: http://$adminAddress"
     Write-Host "Log: $serviceLog"
+    if ($OpenBrowser) { Open-ManagementPage $adminAddress $projectDir }
 } catch {
     [Console]::Error.WriteLine('Start failed: ' + $_.Exception.Message)
     exit 1

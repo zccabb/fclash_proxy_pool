@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,11 +18,13 @@ import (
 )
 
 type proxyService struct {
+	allowed      map[string]bool
 	api          *api
 	group        string
 	contains     string
 	upstream     *url.URL
 	fixedNode    string
+	pattern      *regexp.Regexp
 	preferFirst  bool
 	localMu      sync.Mutex
 	sharedMu     *sync.Mutex
@@ -29,9 +32,11 @@ type proxyService struct {
 }
 
 type listenerConfig struct {
+	allowed                           map[string]bool
 	group, contains, upstream, listen string
 	preferFirst                       bool
 	fixedNode                         string
+	pattern                           *regexp.Regexp
 }
 
 // Listeners that use the same selector must serialize selection and dialing.
@@ -62,14 +67,9 @@ func serveListeners(ctx context.Context, a *api, primary listenerConfig, optiona
 func serveListener(ctx context.Context, a *api, cfg listenerConfig, gate *sync.Mutex, onReady func()) error {
 	group, contains, upstreamAddress, listen := cfg.group, cfg.contains, cfg.upstream, cfg.listen
 	preferFirst := cfg.preferFirst
-	upstream, err := url.Parse(upstreamAddress)
-	if err != nil || upstream.Scheme != "http" || upstream.Host == "" || upstream.User != nil || upstream.RawQuery != "" || upstream.Fragment != "" || (upstream.Path != "" && upstream.Path != "/") {
-		return errors.New("-proxy must be an HTTP proxy origin, e.g. http://127.0.0.1:7890")
-	}
-	// The usual 7890 mixed port follows Mihomo routing rules, which may choose DIRECT
-	// even when the selected proxy group points at a real node.
-	if upstream.Port() == "7890" {
-		return errors.New("-serve cannot use the rule-based 7890 port; configure a Mihomo mixed listener with proxy: <group> and pass its local port via -proxy")
+	upstream, err := proxyOrigin(upstreamAddress)
+	if err != nil {
+		return err
 	}
 	// Catch wrong group/filter before binding a LAN port. This is read-only.
 	all, err := a.proxies(ctx)
@@ -78,7 +78,7 @@ func serveListener(ctx context.Context, a *api, cfg listenerConfig, gate *sync.M
 	}
 	// A fixed node may be offline when the service starts. Check it on each
 	// request so the listener recovers when Mihomo reports it healthy again.
-	if cfg.fixedNode == "" {
+	if cfg.fixedNode == "" && cfg.pattern == nil {
 		names, err := candidates(all, group, contains)
 		if err != nil {
 			return err
@@ -96,7 +96,7 @@ func serveListener(ctx context.Context, a *api, cfg listenerConfig, gate *sync.M
 	if err != nil {
 		return err
 	}
-	svc := &proxyService{api: a, group: group, contains: contains, upstream: upstream, preferFirst: preferFirst, fixedNode: cfg.fixedNode, sharedMu: gate}
+	svc := &proxyService{api: a, group: group, contains: contains, upstream: upstream, preferFirst: preferFirst, fixedNode: cfg.fixedNode, pattern: cfg.pattern, sharedMu: gate}
 	mixed := newMixedListener(ctx, listener, svc)
 	defer mixed.Close()
 	mixed.start()
@@ -111,7 +111,7 @@ func serveListener(ctx context.Context, a *api, cfg listenerConfig, gate *sync.M
 		case <-stopDone:
 		}
 	}()
-	fmt.Fprintf(os.Stderr, "LAN mixed proxy listening on %s; group=%s; upstream=%s; preferFirst=%t\n", listener.Addr(), group, upstream.Host, preferFirst)
+	fmt.Fprintf(os.Stderr, "LAN mixed proxy listening on %s; group=%s; upstream=%s; preferFirst=%t; configured=%s;\n", listener.Addr(), group, upstream.Host, preferFirst, listen)
 	if onReady != nil {
 		onReady()
 	}
@@ -128,6 +128,17 @@ func (s *proxyService) selectionLock() *sync.Mutex {
 		return s.sharedMu
 	}
 	return &s.localMu
+}
+
+func proxyOrigin(address string) (*url.URL, error) {
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "http" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return nil, errors.New("-proxy must be an HTTP proxy origin")
+	}
+	if u.Port() == "7890" {
+		return nil, errors.New("-serve requires a dedicated upstream; the rule-based port 7890 can select DIRECT")
+	}
+	return u, nil
 }
 
 func (s *proxyService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -147,9 +158,21 @@ func (s *proxyService) selectNext(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	names, err := candidates(all, s.group, s.contains)
+	names, err := matchingCandidates(all, s.group, s.contains, s.pattern)
 	if err != nil {
 		return "", err
+	}
+	if s.allowed != nil {
+		selected := names[:0]
+		for _, name := range names {
+			if s.allowed[name] {
+				selected = append(selected, name)
+			}
+		}
+		names = selected
+		if len(names) == 0 {
+			return "", errors.New("no healthy nodes from the configured selection")
+		}
 	}
 	if len(names) < 2 && !s.preferFirst && s.fixedNode == "" {
 		return "", errors.New("fewer than two eligible nodes remain")
